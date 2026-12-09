@@ -20,15 +20,12 @@ cv::Mat monitor(cv::VideoCapture& cap){
     cap >> frame;
     return frame;
 }
-
-// 方案 A：把 FPS 与单帧耗时画到画面左上角（不参与算法逻辑）
-static void draw_fps(cv::Mat &img, double ms) {
-    if (ms <= 0.0 || img.empty()) return;
-    cv::putText(img, cv::format("FPS %.1f | %.1f ms/frame", 1000.0 / ms, ms),
-                cv::Point(10, 30), cv::FONT_HERSHEY_SIMPLEX, 0.8,
-                cv::Scalar(0, 255, 0), 2);
-}
 //camera call;done.
+static void draw_fps(cv::Mat& img, double ms){
+    if(ms<=0.0 || img.empty())  return;
+    cv::putText(img, cv::format("FPS %.1f | %.1f ms/frame", 1000.0/ms, ms), cv::Point(10, 30), cv::FONT_HERSHEY_SIMPLEX, 0.8, cv::Scalar(0, 255, 0), 2);
+
+}
 ColorType color_identify(const cv::Mat&hsvimg, const std::vector<cv::Point>& contour, int boxsize = 15){
     cv::Moments M = cv::moments(contour);
     if(M.m00 == 0) return COLOR_UNKNOW;
@@ -296,17 +293,17 @@ int main(){
     cap.set(cv::CAP_PROP_FRAME_WIDTH, 1280);
     cap.set(cv::CAP_PROP_FRAME_HEIGHT, 720);
     bool scan_success = false;
-
-    cv::TickMeter meter;       // 方案 A：单帧耗时统计
-    int warmup = 10;           // 前 10 帧不计
+    cv::TickMeter meter;
+    int warmup = 10;
 
     while(!scan_success){
         cv::Mat img = monitor(cap);
         if(img.empty()) continue;
-
+        
         meter.start();
         cv::Mat pimg = perspective(img);
         bool identified = false;
+
         if(!pimg.empty()){
             result = cv::Mat::zeros(pimg.size(), pimg.type());
             color_filter(pimg,mask_all,result);
@@ -315,20 +312,15 @@ int main(){
         meter.stop();
         double ms = meter.getTimeMilli();
         meter.reset();
-
-        if(warmup > 0){
-            --warmup;
-        } else {
-            draw_fps(img, ms);
-        }
-
-        if(pimg.empty()){
+        if(warmup > 0)  --warmup;
+        else draw_fps(img, ms);
+        if(!identified){
             cv::putText(img,"Searching for Tag...",cv::Point(50,50),cv::FONT_HERSHEY_SIMPLEX, 1, cv::Scalar(0, 0, 225),2);
             cv::imshow("Scanning",img);
             if(cv::waitKey(30) == 27) return -1;
             continue;
         }
-
+        
         if(identified){
             break;
         }

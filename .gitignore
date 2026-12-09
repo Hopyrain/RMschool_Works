@@ -9,3 +9,4 @@ hello
 # 提交打包产物
 *.zip
 *.tar.gz
+*.mp4

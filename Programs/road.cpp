@@ -7,6 +7,8 @@
 #include <algorithm>
 #include <functional>
 #include <climits>
+#include <cstring>
+#include "quirc.h"
 //using namespace std;
 //using namespace cv;
 
@@ -25,12 +27,10 @@ cv::Mat monitor(cv::VideoCapture& cap){
     return frame;
 }
 
-// 方案 A：把 FPS 与单帧耗时画到画面左上角（不参与算法逻辑）
-static void draw_fps(cv::Mat &img, double ms) {
-    if (ms <= 0.0 || img.empty()) return;
-    cv::putText(img, cv::format("FPS %.1f | %.1f ms/frame", 1000.0 / ms, ms),
-                cv::Point(10, 30), cv::FONT_HERSHEY_SIMPLEX, 0.8,
-                cv::Scalar(0, 255, 0), 2);
+static void draw_fps(cv::Mat& img, double ms){
+    if(ms <= 0.0 || img.empty())    return;
+    cv::putText(img, cv::format("FPS %.1f | %.1f ms/frame",1000.0/ms, ms),cv::Point(10, 30), cv::FONT_HERSHEY_SIMPLEX, 0.8,cv::Scalar(0, 255, 0),2);
+
 }
 
 bool parseData(const std::string& qrText, std::vector<std::vector<int>>& grid,Point& start, Point & end){
@@ -74,142 +74,97 @@ bool parseData(const std::string& qrText, std::vector<std::vector<int>>& grid,Po
 
     return true;
 }
-/*
-bool decode(const cv::Mat& img, std::vector<std::vector<int>>& grid, Point& start, Point& end, std::string& rawString){
-    if (img.empty()) {
-        std::cerr << "[Decode] IMAGE IS EMPTY!" << std::endl;
-        return false;
+
+static bool decodeQR_quirc(const cv::Mat& img, std::string& out){
+    if(img.empty()) return false;
+
+    cv::Mat gray;
+    if(img.channels() == 3) cv::cvtColor(img, gray, cv::COLOR_BGR2GRAY);
+    else                    gray = img;
+    if(gray.depth() != CV_8U) gray.convertTo(gray, CV_8U);
+
+    struct quirc* q = quirc_new();
+    if(!q) return false;
+    if(quirc_resize(q, gray.cols, gray.rows) < 0){ quirc_destroy(q); return false; }
+
+    uint8_t* buf = quirc_begin(q, NULL, NULL);
+    memcpy(buf, gray.data, (size_t)gray.cols * gray.rows);
+    quirc_end(q);
+
+    bool ok = false;
+    int n = quirc_count(q);
+    for(int i = 0; i < n && !ok; ++i){
+        struct quirc_code code;
+        struct quirc_data data;
+        quirc_extract(q, i, &code);
+        if(quirc_decode(&code, &data) == QUIRC_SUCCESS){
+            out.assign((const char*)data.payload, data.payload_len);
+            ok = true;
+        }
     }
-
-    cv::QRCodeDetector qrDetector;
-    rawString = qrDetector.detectAndDecode(img);
-
-    if(rawString.empty()){
-        std::cerr << "[Decode] NO QRCODE!" << std::endl;
-        return false;
-    }
-
-    std::cout<< "[Decode] IDENTIFY PRIMITIVE DATA:" << rawString <<std::endl;
-    return parseData(rawString, grid, start, end);
+    quirc_destroy(q);
+    return ok;
 }
-*/
-/*
+
 bool decode(const cv::Mat& img, std::vector<std::vector<int>>& grid, Point& start, Point& end, std::string& rawString){
     if (img.empty()) {
         std::cerr << "[Decode] PICTURE EMPTY" << std::endl;
         return false;
     }
 
-    cv::QRCodeDetector qrDetector;
-
-    // ---------------- 方案 1：直接扫原图 ----------------
-    rawString = qrDetector.detectAndDecode(img);
-    if (!rawString.empty()) {
-        std::cout << "[Decode] IDENTIFY SUCCEED 1" << rawString << std::endl;
+    if(decodeQR_quirc(img, rawString)){
+        std::cout << "[Decode] SUCCESS (quirc) " << std::endl;
         return parseData(rawString, grid, start, end);
     }
 
-    // ---------------- 方案 2：强行加白边 + 放大 3 倍 ----------------
-    // OpenCV 要求二维码周围必须有足够的空白区域（Quiet Zone）
-    cv::Mat padded, enlarged;
-    cv::copyMakeBorder(img, padded, 50, 50, 50, 50, cv::BORDER_CONSTANT, cv::Scalar(255, 255, 255));
-    cv::resize(padded, enlarged, cv::Size(), 3.0, 3.0, cv::INTER_CUBIC);
-    
-    rawString = qrDetector.detectAndDecode(enlarged);
-    if (!rawString.empty()) {
-        std::cout << "[Decode] IDENTIFY SUCCEED 2" << rawString << std::endl;
-        return parseData(rawString, grid, start, end);
+    {
+        cv::Mat up;
+        cv::resize(img, up, cv::Size(), 2.0, 2.0, cv::INTER_CUBIC);
+        if(decodeQR_quirc(up, rawString)){
+            std::cout << "[Decode] SUCCESS (quirc 2x) " << std::endl;
+            return parseData(rawString, grid, start, end);
+        }
     }
 
-    // ---------------- 方案 3：找轮廓 -> 透视变换拉正 -> 再次识别 ----------------
-    std::cerr << "[Decode] FAILED,DO PERSPECTIVE" << std::endl;
-    
-    cv::Mat gray, binary;
-    cv::cvtColor(img, gray, cv::COLOR_BGR2GRAY);
-    // 二值化取反：让黑块变白，背景变黑
-    cv::threshold(gray, binary, 100, 255, cv::THRESH_BINARY_INV | cv::THRESH_OTSU);
-
-    std::vector<std::vector<cv::Point>> contours;
-    cv::findContours(binary, contours, cv::RETR_EXTERNAL, cv::CHAIN_APPROX_SIMPLE);
-
-    for (const auto& cnt : contours) {
-        double area = cv::contourArea(cnt);
-        if (area < 1000) continue;
-
-        std::vector<cv::Point> approx;
-        cv::approxPolyDP(cnt, approx, 0.04 * cv::arcLength(cnt, true), true);
-
-        // 如果逼近出了四个点，大概率是二维码的边框
-        if (approx.size() == 4) {
-            // 排序四个点 (左上, 右上, 右下, 左下)
-            std::vector<cv::Point2f> srcPts;
-            for (int i = 0; i < 4; i++) srcPts.push_back((cv::Point2f)approx[i]);
-            
-            std::vector<int> sum(4), diff(4);
-            for (int i = 0; i < 4; i++) {
-                sum[i] = srcPts[i].x + srcPts[i].y;
-                diff[i] = srcPts[i].x - srcPts[i].y;
-            }
-            std::vector<cv::Point2f> ordered(4);
-            ordered[0] = srcPts[std::min_element(sum.begin(), sum.end()) - sum.begin()];
-            ordered[2] = srcPts[std::max_element(sum.begin(), sum.end()) - sum.begin()];
-            ordered[1] = srcPts[std::max_element(diff.begin(), diff.end()) - diff.begin()];
-            ordered[3] = srcPts[std::min_element(diff.begin(), diff.end()) - diff.begin()];
-
-            // 透视变换拉正成 500x500
-            std::vector<cv::Point2f> dstPts = { {0.0f, 0.0f}, {500.0f, 0.0f}, {500.0f, 500.0f}, {0.0f, 500.0f} };
-            cv::Mat M = cv::getPerspectiveTransform(ordered, dstPts);
-            cv::Mat warped;
-            cv::warpPerspective(img, warped, M, cv::Size(500, 500));
-
-            // 对拉正的图加上白边再扫一次
-            cv::copyMakeBorder(warped, warped, 50, 50, 50, 50, cv::BORDER_CONSTANT, cv::Scalar(255, 255, 255));
-            rawString = qrDetector.detectAndDecode(warped);
-            
-            if (!rawString.empty()) {
-                std::cout << "[Decode] IDENTIFY SUCCEED 3 " << rawString << std::endl;
-                return parseData(rawString, grid, start, end);
+    {
+        cv::QRCodeDetector det;
+        std::vector<cv::Point2f> pts;
+        if(det.detect(img, pts) && pts.size() == 4){
+            std::vector<cv::Point2f> dst = {{0,0},{500,0},{500,500},{0,500}};
+            for(int rot = 0; rot < 2; ++rot){
+                std::vector<cv::Point2f> srcPts = pts;
+                if(rot == 1) std::rotate(srcPts.begin(), srcPts.begin() + 1, srcPts.end());
+                cv::Mat M = cv::getPerspectiveTransform(srcPts, dst);
+                cv::Mat warped;
+                cv::warpPerspective(img, warped, M, cv::Size(500, 500));
+                if(decodeQR_quirc(warped, rawString)){
+                    std::cout << "[Decode] SUCCESS (quirc + warp) " << std::endl;
+                    return parseData(rawString, grid, start, end);
+                }
             }
         }
     }
 
-    std::cerr << "[Decode] ALL FAILED" << std::endl;
-    return false;
-}
-*/
-bool decode(const cv::Mat& img, std::vector<std::vector<int>>& grid, Point& start, Point& end, std::string& rawString){
-    if (img.empty()) {
-        std::cerr << "[Decode] PICTURE EMPTY" << std::endl;
-        return false;
-    }
-
     cv::QRCodeDetector qrDetector;
 
-    // 🚨 第一步：强制转灰度图，洗掉所有的颜色和透明通道干扰
     cv::Mat gray;
     cv::cvtColor(img, gray, cv::COLOR_BGR2GRAY);
 
-    // 🚨 第二步：大津法二值化，把灰色的过渡边缘强行斩断，变成绝对的黑白
     cv::Mat binary;
     cv::threshold(gray, binary, 0, 255, cv::THRESH_BINARY | cv::THRESH_OTSU);
 
-    // 🚨 第三步：加 100 像素巨宽白边（解决贴边问题）
     cv::Mat padded;
     cv::copyMakeBorder(binary, padded, 100, 100, 100, 100, cv::BORDER_CONSTANT, cv::Scalar(255));
 
-    // 🚨 第四步：放大 2 倍，让特征点拉开距离
     cv::Mat enlarged;
     cv::resize(padded, enlarged, cv::Size(), 2.0, 2.0, cv::INTER_NEAREST);
 
-    // ---------------- 方案 1：直接扫处理后的图 ----------------
     rawString = qrDetector.detectAndDecode(enlarged);
     if (!rawString.empty()) {
         std::cout << "[Decode] SUCCESS (Preprocessed): " << rawString << std::endl;
         return parseData(rawString, grid, start, end);
     }
 
-    // ---------------- 方案 2：如果还不行，试试图3的透视变换 ----------------
-    // （复用你写的透视变换逻辑，但传入的是我们处理好的图）
     std::cerr << "[Decode] FAILED, TRYING PERSPECTIVE" << std::endl;
     
     std::vector<std::vector<cv::Point>> contours;
@@ -358,12 +313,9 @@ int main(){
     std::string rawString;  //data in
 
     // ==========================================
-    // 模式选择：0 = 实验模式 (传字符串), 1 = 实战模式 (开摄像头)
+    // 模式选择：0 = 实验模式 (使用内置测试数据), 1 = 实战模式 (开摄像头)
     // ==========================================
-    int mode = 0; 
-
-    // 实验模式（mode==0）用内置测试数据；实战模式（mode==1）直接开摄像头，
-    // 不再依赖写死的本机图片路径。
+    int mode = 1; 
     
     if (mode == 0) {
         std::cout << "--- TRIAL ---" << std::endl;
@@ -385,8 +337,8 @@ int main(){
         cap.set(cv::CAP_PROP_FRAME_HEIGHT, 720);
         bool scan_success = false;
 
-        cv::TickMeter meter;       // 方案 A：单帧耗时统计
-        int warmup = 10;           // 前 10 帧不计（摄像头自动曝光、首帧缓存）
+        cv::TickMeter meter;
+        int warmup = 10;
 
         while(!scan_success){
             cv::Mat img = monitor(cap);
@@ -394,13 +346,16 @@ int main(){
 
             meter.start();
             bool scanned = decode(img, grid, start, end, rawString);
+
             meter.stop();
             double ms = meter.getTimeMilli();
             meter.reset();
 
-            if (warmup > 0) { --warmup; }
-            else { draw_fps(img, ms); }
-
+            if(warmup > 0)
+                --warmup;
+            else
+                draw_fps(img, ms);
+            
             cv::imshow("Scanning",img);
 
             if(scanned){
