@@ -354,8 +354,8 @@ int main(){
     // ==========================================
     int mode = 0; 
 
-    //std::string Path = "D:/Downlond_Edge/qr3.png";
-    std::string Path = "D:/QQ/Tencent Files/56792756/nt_qq/nt_data/Pic/2026-10/Thumb/qr3.jpg";
+    // 实验模式（mode==0）用内置测试数据；实战模式（mode==1）直接开摄像头，
+    // 不再依赖写死的本机图片路径。
     
     if (mode == 0) {
         std::cout << "--- TRIAL ---" << std::endl;
