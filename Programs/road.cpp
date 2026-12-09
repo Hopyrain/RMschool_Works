@@ -25,6 +25,14 @@ cv::Mat monitor(cv::VideoCapture& cap){
     return frame;
 }
 
+// 方案 A：把 FPS 与单帧耗时画到画面左上角（不参与算法逻辑）
+static void draw_fps(cv::Mat &img, double ms) {
+    if (ms <= 0.0 || img.empty()) return;
+    cv::putText(img, cv::format("FPS %.1f | %.1f ms/frame", 1000.0 / ms, ms),
+                cv::Point(10, 30), cv::FONT_HERSHEY_SIMPLEX, 0.8,
+                cv::Scalar(0, 255, 0), 2);
+}
+
 bool parseData(const std::string& qrText, std::vector<std::vector<int>>& grid,Point& start, Point & end){
     size_t colonPos = qrText.find(':');
     if(colonPos == std::string::npos) return false;
@@ -377,13 +385,25 @@ int main(){
         cap.set(cv::CAP_PROP_FRAME_HEIGHT, 720);
         bool scan_success = false;
 
+        cv::TickMeter meter;       // 方案 A：单帧耗时统计
+        int warmup = 10;           // 前 10 帧不计（摄像头自动曝光、首帧缓存）
+
         while(!scan_success){
             cv::Mat img = monitor(cap);
             if(img.empty()) continue;
 
+            meter.start();
+            bool scanned = decode(img, grid, start, end, rawString);
+            meter.stop();
+            double ms = meter.getTimeMilli();
+            meter.reset();
+
+            if (warmup > 0) { --warmup; }
+            else { draw_fps(img, ms); }
+
             cv::imshow("Scanning",img);
 
-            if(decode(img, grid, start, end, rawString)){
+            if(scanned){
                 scan_success = true;
                 std::cout << "[Success] scan success" << std::endl;
             }
